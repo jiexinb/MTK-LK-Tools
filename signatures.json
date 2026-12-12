@@ -1,0 +1,186 @@
+{
+  "version": 2,
+  "note": "签名补丁库：sig 支持 ?? 通配符，rep 长度不能超过 sig（超出部分保持原字节）。scope=all 表示全部命中，first 表示仅第一处。cat 为分类：fastboot / verify / dmverity / props / preloader（缺省按 verify）。",
+  "items": [
+    {
+      "id": "vb_master",
+      "cat": "verify",
+      "name": "禁用 Verified Boot 校验总开关",
+      "desc": "把返回 verified-boot 标志位的函数改成恒定返回 0，后续 AVB / 签名校验链路会被整体旁路。属于启动校验总闸，改动后任何签名错误的镜像也可能被放行。",
+      "sig": "08B5????????C0F3400008BD",
+      "rep": "002008BD00BF00BF00BF00BF",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "avb_verify",
+      "cat": "verify",
+      "name": "禁用 AVB 槽位校验入口",
+      "desc": "命中 avb_slot_verify 包装函数入口，直接返回 0（视为校验通过）。影响 vbmeta / boot / system 等槽位校验结果，谨慎与 dm-verity 补丁叠加使用。",
+      "sig": "00232DE9F04F0122",
+      "rep": "0020704700BF00BF",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "bootstate_gate",
+      "cat": "verify",
+      "name": "跳过 boot-state 校验闸门",
+      "desc": "开机状态检查函数直接返回 0，跳过 orange / yellow / red 状态拦截。设备不再因解锁或校验失败而进入警告流程。",
+      "sig": "10B50446ECF764FE",
+      "rep": "0020704700BF00BF",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "warn_dispatch",
+      "cat": "verify",
+      "name": "禁用警告分发器（橙 / 红屏跳转）",
+      "desc": "boot-state 警告分发函数改成直接返回 0，不再跳转到橙色 / 红色警告屏。可与下面的橙 / 红屏补丁配合，覆盖不同机型的调用路径。",
+      "sig": "08B50E4B7B441B681B68022B",
+      "rep": "0020704700BF00BF00BF00BF",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "orange_screen",
+      "cat": "verify",
+      "name": "跳过橙色警告屏（含 5 秒等待）",
+      "desc": "整段警告函数入口改为 bx lr，屏幕提示与 mdelay(5000) 都不再执行，开机不会停留在橙色警告页。",
+      "sig": "08B5EEF7EBFBEEF7E3FB",
+      "rep": "704700BF00BF00BF00BF",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "red_screen",
+      "cat": "verify",
+      "name": "跳过红色警告屏（校验失败重启）",
+      "desc": "红色警告函数入口返回 0，避免校验失败后弹屏并自动重启。仅去掉提示，底层校验结果仍然存在。",
+      "sig": "F0B5002489B000940194",
+      "rep": "0020704700BF00BF00BF",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "dmverity_screen",
+      "cat": "dmverity",
+      "name": "跳过 dm-verity 损坏提示屏",
+      "desc": "dm-verity corruption 屏幕函数入口直接返回，不再提示并倒数关机。dm-verity 本身仍会报错，只是不弹屏。",
+      "sig": "38B53224DBF715FB",
+      "rep": "704700BF00BF00BF",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "md_auth",
+      "cat": "verify",
+      "name": "跳过 MD 镜像鉴权失败屏",
+      "desc": "MD authentication failed 屏幕函数入口直接返回，鉴权失败的提示与后续处理不再执行。",
+      "sig": "08B5EBF743F900EB",
+      "rep": "704700BF00BF00BF",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "secure_bit",
+      "cat": "verify",
+      "name": "清除 secure-boot 标志位（进阶）",
+      "desc": "返回 secure boot 位的函数恒定为 0。会影响 fastboot 锁定状态上报与安全启动判定，务必先备份并确认机型匹配。",
+      "sig": "08B5????????00F0010008BD",
+      "rep": "002008BD00BF00BF00BF00BF",
+      "scope": "all",
+      "risk": "risky"
+    },
+    {
+      "id": "delay_5s",
+      "cat": "verify",
+      "name": "通用：把 5000ms 延时改为 0（movw r0,#0x1388）",
+      "desc": "扫描所有 movw r0,#0x1388 并替换为 movs r0,#0，适用于跨机型去除 5 秒等待。命中处可能包含非警告用途的延时，应用前请核对偏移。",
+      "sig": "41F28830",
+      "rep": "002000BF",
+      "scope": "all",
+      "risk": "risky"
+    },
+    {
+      "id": "hovatek_orange",
+      "cat": "verify",
+      "name": "通用：Hovatek 橙色警告模式（Android 10+）",
+      "desc": "基于公开特征 7B441B681B68022B（Hovatek 方案）：命中后把警告分支改为 movs r0,#0 后 bx lr 直接返回，跳过橙色警告流程。该特征非本机验证，应用前请对比反汇编。",
+      "sig": "7B441B681B68022B",
+      "rep": "00207047",
+      "scope": "first",
+      "risk": "risky"
+    },
+    {
+      "id": "lkp_fastboot_a",
+      "cat": "fastboot",
+      "name": "解锁 FastBoot 访问（oplusreserve 解锁位）",
+      "desc": "集成自 R0rt1z2/lkpatcher（GPL-3.0）：把检查 oplusreserve 解锁位的函数改为恒返回 0，从而打开 fastboot 菜单访问。只解除 fastboot 菜单访问，不等于解锁 BootLoader，BL 锁状态仍由原始 secure boot / seccfg 决定。",
+      "sig": "2DE9F04FADF5AC5D",
+      "rep": "00207047",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "lkp_fastboot_b",
+      "cat": "fastboot",
+      "name": "解锁 FastBoot 访问（push {r4-r7,lr} 变体）",
+      "desc": "与 lkp_fastboot_a 作用相同，适配另一种函数序言变体（push {r4-r7,lr} 版）。只解除 fastboot 菜单访问，不等于解锁 BootLoader，刷写前请确认设备的实际锁状态。",
+      "sig": "F0B5ADF5925D",
+      "rep": "00207047",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "lkp_dmverity",
+      "cat": "dmverity",
+      "name": "去除 vbmeta 启动警告（lkpatcher）",
+      "desc": "把检查 vbmeta 状态的函数改为恒返回 0，不再弹出启动警告。适用于 vbmeta 校验失败仍要继续开机的场景。",
+      "sig": "30B583B002AB0022",
+      "rep": "00207047",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "lkp_redstate",
+      "cat": "verify",
+      "name": "去除设备校验警告（lkpatcher）",
+      "desc": "让打印设备校验失败警告的函数立即返回，不再显示警告信息。只影响提示，不改变校验结果。",
+      "sig": "F0B5002489B0",
+      "rep": "00207047",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "lkp_orange_a",
+      "cat": "verify",
+      "name": "去除橙色警告屏（lkpatcher）",
+      "desc": "把检查当前 LCS 状态的函数改为恒返回 0，跳过橙色警告屏。与 orange_screen 属于不同实现路径，可按机型选用。",
+      "sig": "08B50A4B7B441B681B68022B",
+      "rep": "00207047",
+      "scope": "all",
+      "risk": "safe"
+    },
+    {
+      "id": "lkp_preloader",
+      "cat": "preloader",
+      "name": "放行 preloader 分区刷写（LK 侧检查）",
+      "desc": "跳过 LK 中 \"flash preloader is not permitted\" 的权限检查（bpl.w 改为无条件 b.w）。preloader 被锁定时 SP Flash Tool 可能无法工作；本补丁只放行该检查，能否刷入仍取决于 Secure Boot / seccfg 状态。",
+      "sig": "7FF56BAF",
+      "rep": "FFF76BBF",
+      "scope": "first",
+      "risk": "risky"
+    },
+    {
+      "id": "pre_secctrl_clear",
+      "cat": "preloader",
+      "name": "清零 Preloader 安全控制标志（AND_SECCTRL_v）",
+      "desc": "把 preloader 里 AND_SECCTRL_v 结构体后 4 个安全控制标志（样本值 1 / 0x11 / 0x11 / 1）全部清零，属于数据级改写，不是代码补丁。是否真正放行仍取决于 seccfg / SBC 状态，务必先备份并上机验证；修改后 MD5 变化属正常现象。",
+      "sig": "414E445F5345434354524C5F76000000????????????????????????????????",
+      "rep": "414E445F5345434354524C5F7600000000000000000000000000000000000000",
+      "scope": "first",
+      "risk": "risky"
+    }
+  ]
+}

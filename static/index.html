@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LKTools · MTK 引导镜像魔改工作台</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">LK</div>
+      <div class="brand-text">
+        <h1>LKTools</h1>
+        <p>MTK 引导镜像 · 解包 / 魔改 / 重打包</p>
+      </div>
+    </div>
+
+    <div class="file-chip" id="fileChip">
+      <span class="dot"></span>
+      <span id="fileName">未载入镜像</span>
+      <span class="md5" id="fileMd5"></span>
+    </div>
+
+    <div class="top-actions">
+      <label class="btn ghost" for="fileInput">打开镜像</label>
+      <input type="file" id="fileInput" hidden>
+      <button class="btn ghost" id="btnUndo" disabled>撤销</button>
+      <button class="btn ghost" id="btnReload" disabled>还原</button>
+      <button class="btn ghost" id="btnQuit">退出</button>
+      <a class="btn primary" id="btnDownload" href="/api/download/img">导出镜像</a>
+    </div>
+  </header>
+
+  <div class="body">
+    <nav class="sidebar">
+      <div class="side-label">工作区</div>
+      <button class="nav-btn active" data-tab="overview"><span class="ic">◎</span><span class="lbl">概览</span></button>
+      <button class="nav-btn" data-tab="structure"><span class="ic">▤</span><span class="lbl">段结构</span><span class="badge" id="badgeSecs">0</span></button>
+      <button class="nav-btn" data-tab="hex"><span class="ic">⌗</span><span class="lbl">十六进制</span></button>
+      <button class="nav-btn" data-tab="xref"><span class="ic">⌕</span><span class="lbl">搜索与引用</span></button>
+      <button class="nav-btn" data-tab="disasm"><span class="ic">⌁</span><span class="lbl">反汇编</span></button>
+      <button class="nav-btn" data-tab="lib"><span class="ic">✦</span><span class="lbl">一键补丁</span></button>
+      <button class="nav-btn" data-tab="diff"><span class="ic">≠</span><span class="lbl">差异对比</span><span class="badge" id="badgeDiff">0</span></button>
+
+      <div class="side-foot">
+        支持 0x58881688 容器与 ELF 版 LK<br>
+        自动适配 header / size / 对齐变体
+      </div>
+    </nav>
+
+    <main class="content">
+
+      <!-- ============ 概览 ============ -->
+      <section class="panel active" id="tab-overview">
+        <div class="panel-head">
+          <div>
+            <h2>工作台概览</h2>
+            <p>拖入镜像即可自动识别容器结构，所有修改都在内存中完成</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="drop" id="dropZone">
+            <div class="big">拖拽 LK 镜像到这里</div>
+            <div class="hint">支持 lk.img / lk-verified.img / bootloader 等 MTK 引导镜像，最大 512 MB</div>
+            <div class="row">
+              <button class="btn primary" id="btnPick">选择镜像文件</button>
+              <button class="btn ghost" id="btnDemo">载入示例镜像</button>
+            </div>
+            <div class="path-row">
+              <input type="text" id="pathInput" placeholder="或输入本机镜像路径，例如 /home/user/lk.img">
+              <button class="btn" id="btnPath">载入</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>镜像信息 <span class="sub" id="infoSub">尚未载入</span></h3>
+          <div class="stats">
+            <div class="stat"><div class="k">文件大小</div><div class="v" id="stSize">--</div></div>
+            <div class="stat"><div class="k">段数量</div><div class="v" id="stSecs">--</div></div>
+            <div class="stat"><div class="k">已修改字节</div><div class="v" id="stChanged">--</div></div>
+            <div class="stat"><div class="k">容器解析</div><div class="v small" id="stLayout">--</div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>容器解析策略 <span class="sub">遇到特殊机型解析失败时手动指定</span></h3>
+          <div class="field-grid" style="grid-template-columns:repeat(4,1fr);align-items:end">
+            <label class="field">段头大小
+              <select id="selHeader">
+                <option value="auto">自动识别</option>
+                <option value="0x200">0x200（标准）</option>
+                <option value="0x100">0x100</option>
+              </select>
+            </label>
+            <label class="field">size 语义
+              <select id="selMode">
+                <option value="payload">不含段头（payload）</option>
+                <option value="total">含段头（total）</option>
+              </select>
+            </label>
+            <label class="field">段对齐
+              <select id="selAlign">
+                <option value="16">16 字节</option>
+                <option value="8">8 字节</option>
+                <option value="4">4 字节</option>
+                <option value="0x200">0x200</option>
+                <option value="1">不对齐</option>
+              </select>
+            </label>
+            <button class="btn" id="btnReparse">重新解析</button>
+          </div>
+          <div class="note info" style="margin-top:14px">
+            魔改 LK 常见差异：段头 0x200/0x100、size 是否含头、段间按 8/16/0x200 对齐、末尾附加签名块。
+            自动识别会枚举这些组合并优先选择覆盖率最高的方案。
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>使用提示</h3>
+          <div class="note">
+            <div>①</div>
+            <div>
+              修改只发生在内存中，点击右上角「导出镜像」才会生成文件；「还原」可随时回到原始镜像。
+              校验类补丁会改动 BootROM 之后的 LK 逻辑，preloader 层对 LK 本身的签名校验不在本镜像范围内。
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 段结构 ============ -->
+      <section class="panel" id="tab-structure">
+        <div class="panel-head">
+          <div><h2>段结构</h2><p>容器内每个子镜像的偏移、尺寸与载荷指纹</p></div>
+          <div class="spacer"></div>
+          <button class="btn" id="btnZip">导出解包 ZIP</button>
+          <button class="btn" id="btnRepack">重排容器</button>
+        </div>
+
+        <div class="card">
+          <h3>段表</h3>
+          <div class="table-wrap">
+            <table>
+              <thead><tr>
+                <th>#</th><th>名称</th><th>偏移</th><th>载荷尺寸</th><th>对齐跨度</th><th>载荷 MD5</th><th>操作</th>
+              </tr></thead>
+              <tbody id="secTable"><tr><td colspan="7" class="muted">尚未载入镜像</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>段头字段 <span class="sub" id="secDetailSub">选择上表中的段查看</span></h3>
+          <div id="secDetail"><div class="empty">未选择段</div></div>
+        </div>
+      </section>
+
+      <!-- ============ 十六进制 ============ -->
+      <section class="panel" id="tab-hex">
+        <div class="panel-head">
+          <div><h2>十六进制编辑器</h2><p>点击字节选中，Shift 点击扩展范围，然后写入新字节</p></div>
+        </div>
+
+        <div class="card">
+          <div class="hex-toolbar">
+            <input type="text" id="hexOff" placeholder="偏移 0x183F0">
+            <button class="btn sm" id="btnHexGo">跳转</button>
+            <button class="btn sm ghost" id="btnHexPrev">‹ 上一页</button>
+            <button class="btn sm ghost" id="btnHexNext">下一页 ›</button>
+            <span class="muted mono" id="hexRange">--</span>
+            <span class="grow"></span>
+            <input type="text" id="hexWrite" placeholder="新字节：002008BD" style="width:190px">
+            <button class="btn sm primary" id="btnHexWrite">写入</button>
+          </div>
+          <div class="hexbox" id="hexBox">
+            <div class="empty">尚未载入镜像</div>
+          </div>
+          <div class="hex-toolbar" style="margin:12px 0 0">
+            <span class="muted mono" id="hexSel">未选中字节</span>
+            <span class="grow"></span>
+            <input type="text" id="hexPageSize" value="200" style="width:88px" title="每页字节数（十六进制）">
+            <button class="btn sm ghost" id="btnHexApplySize">应用</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>补丁脚本 <span class="sub">每行一条：偏移 = 十六进制字节，支持 # 注释</span></h3>
+          <textarea id="scriptArea" rows="6" placeholder="0x183F0 = 002008BD00BF00BF00BF00BF&#10;0x4007C = 0020704700BF00BF&#10;# 以 # 开头的行会被忽略"></textarea>
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <button class="btn primary" id="btnScriptRun">应用脚本</button>
+            <button class="btn ghost" id="btnScriptClear">清空</button>
+            <span class="muted" style="align-self:center;font-size:11.5px" id="scriptHint"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 搜索与引用 ============ -->
+      <section class="panel" id="tab-xref">
+        <div class="panel-head">
+          <div><h2>搜索与引用</h2><p>按文本 / 十六进制特征搜索，并解析 Thumb ldr+add pc 字符串引用</p></div>
+        </div>
+
+        <div class="card">
+          <h3>二进制搜索</h3>
+          <div class="hex-toolbar">
+            <input type="text" id="searchInput" placeholder="例如 Orange State 或 7B441B681B68022B" style="flex:1;width:auto">
+            <select id="searchMode">
+              <option value="text">文本 UTF-8</option>
+              <option value="ascii">文本 ASCII</option>
+              <option value="utf16">文本 UTF-16LE</option>
+              <option value="hex">十六进制（?? 通配）</option>
+            </select>
+            <button class="btn primary" id="btnSearch">搜索</button>
+          </div>
+          <div class="hit-list" id="searchResults" style="margin-top:12px"></div>
+        </div>
+
+        <div class="card">
+          <h3>引用定位 <span class="sub">输入字符串所在偏移，反查引用它的代码</span></h3>
+          <div class="hex-toolbar">
+            <input type="text" id="xrefInput" placeholder="字符串偏移 0x88598">
+            <button class="btn" id="btnXref">查找引用</button>
+            <span class="grow"></span>
+            <input type="text" id="zeroLen" value="20" style="width:90px" title="清零长度（十六进制）">
+            <button class="btn danger" id="btnZero">清零该处文本</button>
+          </div>
+          <div class="hit-list" id="xrefResults" style="margin-top:12px"></div>
+        </div>
+      </section>
+
+      <!-- ============ 反汇编 ============ -->
+      <section class="panel" id="tab-disasm">
+        <div class="panel-head">
+          <div><h2>反汇编</h2><p>VA = 0x48000000 + 文件偏移（与本机 LK 的加载基址一致）</p></div>
+        </div>
+
+        <div class="card">
+          <div class="hex-toolbar">
+            <input type="text" id="disOff" placeholder="起始偏移 0x183F0" style="width:150px">
+            <input type="text" id="disCount" value="120" style="width:90px" title="指令条数">
+            <select id="disMode"><option value="thumb">Thumb</option><option value="arm">ARM</option></select>
+            <button class="btn primary" id="btnDisasm">反汇编</button>
+            <span class="muted" id="disHint"></span>
+          </div>
+          <div class="table-wrap" style="margin-top:12px;max-height:560px">
+            <table>
+              <thead><tr><th>偏移</th><th>虚拟地址</th><th>机器码</th><th>指令</th></tr></thead>
+              <tbody id="disTable"><tr><td colspan="4" class="muted">等待反汇编</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 一键补丁 ============ -->
+      <section class="panel" id="tab-lib">
+        <div class="panel-head">
+          <div><h2>一键补丁库</h2><p>按字节签名匹配，跨机型可扩展 signatures.json</p></div>
+          <div class="spacer"></div>
+          <button class="btn" id="btnLibRefresh">重新检测</button>
+        </div>
+
+        <div class="card">
+          <div class="note" style="margin-bottom:14px">
+            <div>!</div>
+            <div>
+              「已命中」代表在当前镜像中找到签名位置，点击应用会立即改写字节并可在「差异对比」中查看。
+              标黄为进阶/通用补丁，可能影响非警告逻辑，应用前请先用反汇编核对命中偏移。
+            </div>
+          </div>
+          <div class="lib-grid" id="libGrid"><div class="empty">尚未载入镜像</div></div>
+        </div>
+      </section>
+
+      <!-- ============ 差异对比 ============ -->
+      <section class="panel" id="tab-diff">
+        <div class="panel-head">
+          <div><h2>差异对比</h2><p>当前镜像与原镜像的逐字节差异</p></div>
+          <div class="spacer"></div>
+          <button class="btn" id="btnDiffRefresh">刷新</button>
+          <a class="btn primary" id="btnDiffDownload" href="/api/download/img">导出镜像</a>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>偏移</th><th>长度</th><th>原字节</th><th>新字节</th><th></th></tr></thead>
+              <tbody id="diffTable"><tr><td colspan="5" class="muted">暂无修改</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="statusbar">
+    <span id="stStatus">就绪</span>
+    <span class="sep"></span>
+    <span id="stLayoutBar">--</span>
+    <span id="stCapstone">capstone: --</span>
+    <span class="mono">LKTools v1.0</span>
+  </footer>
+</div>
+
+<div class="drop-overlay" id="dropOverlay">松开以载入镜像</div>
+<div class="toasts" id="toasts"></div>
+
+<div class="modal-mask" id="modalMask">
+  <div class="modal">
+    <h4 id="modalTitle">确认操作</h4>
+    <p id="modalText"></p>
+    <div class="row">
+      <button class="btn ghost" id="modalCancel">取消</button>
+      <button class="btn primary" id="modalOk">确认</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

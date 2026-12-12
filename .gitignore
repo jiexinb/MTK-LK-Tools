@@ -1,0 +1,22 @@
+# 构建中间产物
+build/payload/
+build/payload.zip
+build/payload.zip.new
+build/deps/
+build/app.res
+build/*.rc
+build/*.ico
+build/__pycache__/
+
+# 发布产物
+dist/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# 本地运行产物
+session.json
+LKTools-Workspace/
+*.log
