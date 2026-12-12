@@ -462,7 +462,7 @@ def make_packages(exe, digest):
                 z.write(full, 'LKTools/' + os.path.relpath(full, ROOT).replace(os.sep, '/'))
         for item in ('launcher.c', 'inflate.c', 'inflate.h', 'build_exe.py', 'test_inflate.c'):
             z.write(os.path.join(BUILD, item), 'LKTools/build/' + item)
-        for item in ('README.md', 'LICENSE'):
+        for item in ('README.md', 'CHANGELOG.md', 'LICENSE'):
             p = os.path.join(ROOT, item)
             if os.path.isfile(p):
                 z.write(p, 'LKTools/' + item)
