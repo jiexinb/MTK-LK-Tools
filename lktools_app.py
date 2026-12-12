@@ -1214,6 +1214,7 @@ class App:
         if gone_dir and os.path.isdir(gone_dir):
             shutil.rmtree(gone_dir, ignore_errors=True)
             self.set_status('已关闭 %s 并删除工作区 %s' % (gone.label(), gone_dir))
+        self._save_session()
         if not self.docs:
             self.doc = None
             self.studio = server.Studio()
