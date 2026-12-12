@@ -33,9 +33,18 @@ from tkinter import filedialog, messagebox, ttk
 # embeddable Python 的 _pth 隔离模式不会把脚本目录加入 sys.path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import server
+import mtk_sign
 
 APP_TITLE = 'LKTools'
-APP_VER = '1.0.0'
+APP_VER = '1.0.1'
+UPDATE_REPO = 'jiexinb/MTK-LK-Tools'
+UPDATE_APIS = (
+    'https://api.github.com/repos/%s/releases/latest' % UPDATE_REPO,
+    'https://gh-proxy.com/https://api.github.com/repos/%s/releases/latest' % UPDATE_REPO,
+    'https://ghproxy.net/https://api.github.com/repos/%s/releases/latest' % UPDATE_REPO,
+    'https://api.kkgithub.com/repos/%s/releases/latest' % UPDATE_REPO,
+)
+GH_MIRRORS = ('https://gh-proxy.com/', 'https://ghproxy.net/')
 FONT_CANDIDATES = ('Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI',
                    'Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'DejaVu Sans')
 MONO_CANDIDATES = ('Consolas', 'Cascadia Mono', 'DejaVu Sans Mono', 'Courier New')
@@ -66,6 +75,104 @@ def parse_off(text):
     if s.startswith('0x'):
         s = s[2:]
     return int(s, 16)
+
+
+# --------------------------------------------------------------------------- #
+# 网络（更新检测）
+# --------------------------------------------------------------------------- #
+def _winhttp_get(url, timeout=10):
+    """用 WinHTTP 发 GET。精简运行时删掉了 _socket/_ssl，只能用系统 API。"""
+    import ctypes
+    from ctypes import wintypes
+    from urllib.parse import urlsplit
+
+    wh = ctypes.windll.winhttp
+    P = ctypes.c_void_p
+    wh.WinHttpOpen.restype = P
+    wh.WinHttpOpen.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPCWSTR,
+                               wintypes.LPCWSTR, wintypes.DWORD]
+    wh.WinHttpConnect.restype = P
+    wh.WinHttpConnect.argtypes = [P, wintypes.LPCWSTR, wintypes.WORD, wintypes.DWORD]
+    wh.WinHttpOpenRequest.restype = P
+    wh.WinHttpOpenRequest.argtypes = [P, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                      wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                      ctypes.c_void_p, wintypes.DWORD]
+    wh.WinHttpSendRequest.argtypes = [P, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
+                                      wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    wh.WinHttpReceiveResponse.argtypes = [P, ctypes.c_void_p]
+    wh.WinHttpReadData.argtypes = [P, ctypes.c_void_p, wintypes.DWORD,
+                                   ctypes.POINTER(wintypes.DWORD)]
+    wh.WinHttpQueryHeaders.argtypes = [P, wintypes.DWORD, wintypes.LPCWSTR, ctypes.c_void_p,
+                                       ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    wh.WinHttpSetTimeouts.argtypes = [P, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    wh.WinHttpCloseHandle.argtypes = [P]
+
+    parts = urlsplit(url)
+    host = parts.hostname
+    port = parts.port or (443 if parts.scheme == 'https' else 80)
+    path = (parts.path or '/') + (('?' + parts.query) if parts.query else '')
+    sess = wh.WinHttpOpen('LKTools/%s' % APP_VER, 0, None, None, 0)
+    if not sess:
+        raise OSError('WinHttpOpen 失败')
+    conn = req = 0
+    try:
+        wh.WinHttpSetTimeouts(sess, timeout * 1000, timeout * 1000,
+                              timeout * 1000, timeout * 1000)
+        conn = wh.WinHttpConnect(sess, host, port, 0)
+        if not conn:
+            raise OSError('连接失败：%s' % host)
+        flags = 0x00800000 if parts.scheme == 'https' else 0   # WINHTTP_FLAG_SECURE
+        req = wh.WinHttpOpenRequest(conn, 'GET', path, None, None, None, flags)
+        if not req:
+            raise OSError('创建请求失败')
+        headers = ('User-Agent: LKTools/%s\r\nAccept: application/vnd.github+json\r\n'
+                   % APP_VER)
+        if not wh.WinHttpSendRequest(req, headers, len(headers), None, 0, 0, 0):
+            raise OSError('发送请求失败')
+        if not wh.WinHttpReceiveResponse(req, None):
+            raise OSError('接收响应失败')
+        status = wintypes.DWORD(0)
+        size = wintypes.DWORD(4)
+        wh.WinHttpQueryHeaders(req, 0x20000013, None, ctypes.byref(status),
+                               ctypes.byref(size), None)      # 状态码
+        if status.value and status.value != 200:
+            raise OSError('HTTP %d' % status.value)
+        buf = ctypes.create_string_buffer(65536)
+        got = wintypes.DWORD(0)
+        out = bytearray()
+        while wh.WinHttpReadData(req, ctypes.cast(buf, P), 65536, ctypes.byref(got)) \
+                and got.value:
+            out += buf.raw[:got.value]
+        return out.decode('utf-8', 'replace')
+    finally:
+        for h in (req, conn, sess):
+            if h:
+                wh.WinHttpCloseHandle(h)
+
+
+def http_get_text(url, timeout=10):
+    if os.name == 'nt':
+        return _winhttp_get(url, timeout)
+    import urllib.request                     # 仅开发环境（Linux）走标准库
+    req = urllib.request.Request(url, headers={'User-Agent': 'LKTools/%s' % APP_VER})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode('utf-8', 'replace')
+
+
+def open_url(url):
+    """用系统默认浏览器打开链接（运行时不带 webbrowser 模块）。"""
+    if os.name == 'nt':
+        os.startfile(url)
+        return
+    import webbrowser
+    webbrowser.open(url)
+
+
+def ver_tuple(s):
+    out = []
+    for part in re.findall(r'\d+', s or ''):
+        out.append(int(part))
+    return tuple(out[:4]) if out else (0,)
 
 
 def hexdump_text(data, title):
@@ -348,6 +455,12 @@ class App:
         self.lib = []
         self.lib_cat = None
         self.cat_btns = {}
+        self.lib_cache = {}
+        self.lib_key = None
+        self.lib_scan_key = None
+        self.sign_items = []
+        self.sign_report = ''
+        self.keys_dir = None
         self.str_items = []
         self.hex_off = 0
         self.family = self._pick_font(FONT_CANDIDATES, 'TkDefaultFont')
@@ -505,6 +618,8 @@ class App:
         right.pack(side='right')
         ttk.Button(right, text='退出', command=self.on_close).pack(side='right', padx=(8, 0))
         ttk.Button(right, text='导出镜像', command=self.export_image).pack(side='right')
+        ttk.Button(right, text='检查更新', command=self.check_update).pack(
+            side='right', padx=(0, 8))
         ttk.Button(right, text='打开镜像', style='Accent.TButton',
                    command=self.open_image).pack(side='right', padx=(0, 8))
 
@@ -564,6 +679,7 @@ class App:
         self._tab_strings()
         self._tab_boot()
         self._tab_efuse()
+        self._tab_sign()
         self.nb.bind('<<NotebookTabChanged>>', self._on_tab_change)
 
     def _statusbar(self):
@@ -577,6 +693,55 @@ class App:
     def _bind_keys(self):
         self.root.bind('<Control-o>', lambda e: self.open_image())
         self.root.bind('<F5>', lambda e: self.refresh_all())
+
+    # ---------- 更新检测 ----------
+    def check_update(self):
+        self.set_status('正在检查更新…')
+
+        def work():
+            doc, err = None, None
+            for url in UPDATE_APIS:
+                try:
+                    doc = json.loads(http_get_text(url, 8))
+                    break
+                except Exception as e:
+                    err = e
+            self._ui_queue.put(lambda: self._show_update(doc, err))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_update(self, doc, err):
+        if not doc:
+            self.set_status('检查更新失败')
+            messagebox.showwarning(
+                APP_TITLE, '检查更新失败：%s\n\n可直接访问：\nhttps://github.com/%s/releases'
+                           % (err, UPDATE_REPO), parent=self.root)
+            return
+        latest = (doc.get('tag_name') or '').lstrip('vV')
+        if ver_tuple(latest) <= ver_tuple(APP_VER):
+            self.set_status('已是最新版本 %s' % APP_VER)
+            messagebox.showinfo(APP_TITLE, '当前已是最新版本：v%s' % APP_VER, parent=self.root)
+            return
+        body = (doc.get('body') or '').strip()
+        asset = None
+        for a in (doc.get('assets') or []):
+            name = (a.get('name') or '').lower()
+            if name.endswith('.zip') and 'win64' in name:
+                asset = a
+                break
+        url = ((asset or {}).get('browser_download_url')
+               or doc.get('html_url') or '')
+        lines = ['发现新版本：v%s（当前 v%s）' % (latest, APP_VER), '']
+        if body:
+            lines += ['更新内容：', body if len(body) <= 900 else body[:900] + '…', '']
+        lines += ['下载地址：', url, '', 'GitHub 加速镜像：']
+        for m in GH_MIRRORS:
+            lines.append('  ' + m + url)
+        messagebox.showinfo('发现新版本 v%s' % latest, '\n'.join(lines), parent=self.root)
+        if url and messagebox.askyesno(APP_TITLE, '是否用浏览器打开加速下载链接？',
+                                       parent=self.root):
+            open_url(GH_MIRRORS[0] + url)
+        self.set_status('发现新版本 v%s' % latest)
 
     # ---------- 通用小部件 ----------
     def set_status(self, msg):
@@ -860,7 +1025,7 @@ class App:
     def _tab_efuse(self):
         fr = ttk.Frame(self.nb, padding=14)
         self.nb.add(fr, text='熔丝 / 安全位')
-        fr.rowconfigure(2, weight=1)
+        fr.rowconfigure(3, weight=1)
         fr.columnconfigure(0, weight=1)
 
         top = ttk.Frame(fr)
@@ -873,19 +1038,33 @@ class App:
         ttk.Label(top, textvariable=self.ef_summary,
                   style='Muted.TLabel').pack(side='left', padx=10)
 
+        edit = ttk.Frame(fr)
+        edit.grid(row=1, column=0, sticky='ew', pady=(8, 0))
+        ttk.Label(edit, text='偏移').pack(side='left')
+        self.ef_off_var = tk.StringVar(value='0')
+        ttk.Entry(edit, textvariable=self.ef_off_var, width=14).pack(side='left', padx=6)
+        ttk.Label(edit, text='新字节').pack(side='left')
+        self.ef_hex_var = tk.StringVar()
+        ttk.Entry(edit, textvariable=self.ef_hex_var, width=34).pack(side='left', padx=6)
+        ttk.Button(edit, text='写入', style='Accent.TButton',
+                   command=self.write_efuse).pack(side='left')
+        ttk.Button(edit, text='撤销上一步', command=self.undo).pack(side='left', padx=8)
+        ttk.Label(edit, text='双击行可预填该位当前字节', style='Muted.TLabel').pack(
+            side='left', padx=6)
+
         cols = ('item', 'risk', 'off', 'st', 'note')
-        self.ef_tree = ttk.Treeview(fr, columns=cols, show='headings', height=10)
+        self.ef_tree = ttk.Treeview(fr, columns=cols, show='headings', height=9)
         for c, t, w, a in (('item', '项目', 180, 'w'), ('risk', '等级', 56, 'center'),
                            ('off', '偏移', 84, 'e'), ('st', '状态', 50, 'center'),
                            ('note', '说明', 330, 'w')):
             self.ef_tree.heading(c, text=t)
             self.ef_tree.column(c, width=w, anchor=a, stretch=(c == 'note'))
-        self.ef_tree.grid(row=1, column=0, sticky='ew', pady=10)
+        self.ef_tree.grid(row=2, column=0, sticky='ew', pady=10)
         self.ef_tree.bind('<Double-1>', lambda e: self._ef_to_hex())
         self.ef_items = []
 
         wrap, self.ef_text = self.make_text(fr, height=9)
-        wrap.grid(row=2, column=0, sticky='nsew')
+        wrap.grid(row=3, column=0, sticky='nsew')
 
     def refresh_efuse(self):
         self.ef_tree.delete(*self.ef_tree.get_children())
@@ -943,10 +1122,334 @@ class App:
         it = self.ef_items[int(sel[0])]
         if not it['present']:
             return
-        self.hex_off_var.set('%X' % it['offset'])
-        self.edit_off_var.set('%X' % it['offset'])
+        off = it['offset']
+        cur = bytes(self.studio.data[off:off + 8])
+        self.ef_off_var.set('%X' % off)
+        self.ef_hex_var.set(' '.join('%02x' % b for b in cur))
+        self.hex_off_var.set('%X' % off)
+        self.edit_off_var.set('%X' % off)
         self.nb.select(2)
         self.goto_hex()
+
+    def write_efuse(self):
+        if self.studio.data is None:
+            messagebox.showinfo(APP_TITLE, '请先打开镜像', parent=self.root)
+            return
+        try:
+            off = parse_off(self.ef_off_var.get())
+            blob = bytes.fromhex(re.sub(r'[^0-9A-Fa-f]', '', self.ef_hex_var.get()))
+        except Exception:
+            messagebox.showerror(APP_TITLE, '偏移用十六进制，新字节写 00 FF 这类十六进制对',
+                                 parent=self.root)
+            return
+        if not blob:
+            messagebox.showinfo(APP_TITLE, '请填写要写入的新字节', parent=self.root)
+            return
+        try:
+            changed = self.studio.patch([{'offset': off, 'hex': blob.hex()}],
+                                        label='efuse', grow=True)
+        except Exception as e:
+            messagebox.showerror(APP_TITLE, '写入失败：%s' % e, parent=self.root)
+            return
+        if not changed:
+            self.set_status('该位置已经是这个值，无需写入')
+            return
+        self.sync_memory_to_workspace()
+        self.refresh_all()
+        self.log(self.ef_text, '[已写入] 0x%X 起 %d 字节：%s'
+                 % (off, len(blob), ' '.join('%02x' % b for b in blob)))
+        self.set_status('已写入 0x%X 起 %d 字节（可点「撤销上一步」还原）'
+                        % (off, len(blob)))
+
+    # ---------- 签名 / 证书 ----------
+    def _tab_sign(self):
+        fr = ttk.Frame(self.nb, padding=14)
+        self.nb.add(fr, text='签名 / 证书')
+        fr.rowconfigure(4, weight=1)
+        fr.columnconfigure(0, weight=1)
+
+        top = ttk.Frame(fr)
+        top.grid(row=0, column=0, sticky='ew')
+        ttk.Button(top, text='检查证书 / 签名', style='Accent.TButton',
+                   command=self.refresh_sign).pack(side='left')
+        ttk.Button(top, text='智能重签', command=lambda: self.resign_current(False)).pack(
+            side='left', padx=8)
+        ttk.Button(top, text='强制重签全部',
+                   command=lambda: self.resign_current(True)).pack(side='left')
+        ttk.Button(top, text='撤销上一步', command=self.undo).pack(side='left', padx=8)
+        ttk.Button(top, text='清零 AND_ROMINFO_v',
+                   command=self.zero_rominfo).pack(side='left')
+        ttk.Button(top, text='自定义密钥…', command=self.pick_keys).pack(side='right')
+
+        self.sign_summary = tk.StringVar(value='未载入镜像')
+        ttk.Label(fr, textvariable=self.sign_summary, style='Muted.TLabel',
+                  justify='left', wraplength=820).grid(row=1, column=0, sticky='ew',
+                                                       pady=(6, 8))
+
+        cols = ('obj', 'state', 'note')
+        self.sign_tree = ttk.Treeview(fr, columns=cols, show='headings', height=8)
+        for c, t, w, a in (('obj', '对象', 220, 'w'), ('state', '结果', 90, 'center'),
+                           ('note', '说明', 460, 'w')):
+            self.sign_tree.heading(c, text=t)
+            self.sign_tree.column(c, width=w, anchor=a, stretch=(c == 'note'))
+        self.sign_tree.grid(row=2, column=0, sticky='ew')
+        self.sign_tree.tag_configure('ok', foreground=C['ok'])
+        self.sign_tree.tag_configure('bad', foreground=C['err'])
+        self.sign_tree.tag_configure('warn', foreground=C['warn'])
+
+        ttk.Label(fr, text='重签使用内置 MTK 测试密钥（keys/）；设备若用私有密钥，'
+                           '「检查」会显示不匹配，重签后的镜像也不会被该设备接受。',
+                  style='Muted.TLabel', wraplength=820, justify='left').grid(
+            row=3, column=0, sticky='w', pady=(6, 0))
+
+        wrap, self.sign_text = self.make_text(fr, height=9)
+        wrap.grid(row=4, column=0, sticky='nsew', pady=(8, 0))
+        self.sign_items = []
+
+    def _sign_keys(self):
+        try:
+            return mtk_sign.load_keys(self.keys_dir)
+        except Exception:
+            return {}
+
+    def refresh_sign(self):
+        self.sign_tree.delete(*self.sign_tree.get_children())
+        self.sign_items = []
+        if self.studio.data is None:
+            self.sign_summary.set('未载入镜像')
+            self.set_text(self.sign_text, '打开 LK 镜像或 preloader.bin 后可检查证书链与签名。')
+            return
+        data = bytes(self.studio.data)
+        keys = self._sign_keys()
+        try:
+            if self.studio.kind == 'preloader' or data[:3] == b'MMM':
+                rep = mtk_sign.analyze_preloader(data, keys)
+            else:
+                rep = mtk_sign.analyze_lk(data, keys)
+        except Exception as e:
+            self.sign_summary.set('无法分析此镜像')
+            self.set_text(self.sign_text,
+                          '分析失败：%s\n\n可能是 ELF 版 LK 或未签名的变体。' % e)
+            return
+        if rep.get('format') == 'preloader':
+            self._sign_render_preloader(rep)
+        else:
+            self._sign_render_lk(rep)
+
+    def _sign_row(self, obj, state, note, tag):
+        iid = str(len(self.sign_items))
+        self.sign_items.append({'obj': obj, 'state': state, 'note': note})
+        self.sign_tree.insert('', 'end', iid=iid, tags=(tag,), values=(obj, state, note))
+
+    def _sign_render_lk(self, rep):
+        parts = rep['parts']
+        total_sig = ok_sig = test_img = test_root = bad_parts = 0
+        for p in parts:
+            data_ok, hdr_ok = p['data_ok'], p['hdr_ok']
+            good = (data_ok is not False) and (hdr_ok is not False) and bool(p['cert2_sig_ok'])
+            if not good:
+                bad_parts += 1
+            self._sign_row(p['name'], '正常' if good else '异常',
+                           '数据 hash %s，段头 hash %s，证书 %d 个'
+                           % ('一致' if data_ok else ('不一致' if data_ok is False else '未找到'),
+                              '一致' if hdr_ok else ('不一致' if hdr_ok is False else '未找到'),
+                              len(p['certs'])),
+                           'ok' if good else 'bad')
+            for idx, c in enumerate(p['certs']):
+                label = 'cert1（根证书）' if idx == 0 else 'cert2（镜像证书）'
+                if c['sig_ok'] is not None:
+                    total_sig += 1
+                    ok_sig += 1 if c['sig_ok'] else 0
+                if c['is_test'] is True:
+                    if idx == 0:
+                        test_root += 1
+                    else:
+                        test_img += 1
+                st = '签名有效' if c['sig_ok'] else ('签名无效' if c['sig_ok'] is False else '未验证')
+                self._sign_row('  %s / %s' % (p['name'], label), st,
+                               '公钥指纹 %s%s' % (c['fp'] or '-',
+                                                  '，MTK 测试密钥' if c['is_test'] else ''),
+                               'ok' if c['sig_ok'] else 'bad')
+
+        lay = rep['layout']
+        lines = ['镜像格式：MTK LK 容器（%d 段，header=0x200，对齐=%s）'
+                 % (len(lay['sections']), lay['fallback_align']),
+                 '分区数：%d，尾部数据：%d 字节' % (len(parts), lay['trailer']),
+                 '']
+        for p in parts:
+            lines.append('[%s]  数据 %s（0x%X 字节，对齐 %d）'
+                         % (p['name'], hsize(p['data_size']), p['data_size'], p['align']))
+            lines.append('  数据 hash：%s…  %s'
+                         % (p['data_hash'].hex()[:32],
+                            '一致' if p['data_ok'] else
+                            ('不一致' if p['data_ok'] is False else '未找到')))
+            lines.append('  段头 hash：%s…  %s'
+                         % (p['hdr_hash'].hex()[:32],
+                            '一致' if p['hdr_ok'] else
+                            ('不一致' if p['hdr_ok'] is False else '未找到')))
+            if p['cert1_fp']:
+                lines.append('  cert1 指纹：%s  %s'
+                             % (p['cert1_fp'],
+                                'MTK 测试根密钥' if p['cert1_is_test'] else '设备自有根密钥'))
+            if p['cert2_fp']:
+                lines.append('  cert2 指纹：%s  %s'
+                             % (p['cert2_fp'],
+                                'MTK 测试镜像密钥' if p['cert2_is_test'] else '设备自有镜像密钥'))
+            for c in p['certs']:
+                if c['sig_ok'] is False:
+                    lines.append('  ! 证书签名校验失败，证书内容可能被改过')
+            lines.append('')
+        lines += ['说明：',
+                  '· 智能重签只处理 hash 已变化的分区，未改动的分区保留原签名；',
+                  '· 强制重签会重签所有分区的 cert2；',
+                  '· 重签不会替换证书链，设备不是 MTK 测试密钥签的，重签后仍然验不过。']
+        self.set_text(self.sign_text, '\n'.join(lines))
+        self.sign_summary.set('%d 个分区（%d 个异常），证书签名 %d/%d 通过；'
+                              'MTK 测试密钥：根 %d，镜像 %d'
+                              % (len(parts), bad_parts, ok_sig, total_sig,
+                                 test_root, test_img))
+
+    def _sign_render_preloader(self, rep):
+        if not rep.get('ok'):
+            self.sign_summary.set('未找到签名结构')
+            self.set_text(self.sign_text, rep.get('error', '未知错误'))
+            return
+        rows = [
+            ('GFH 头', '正常', '偏移 0x%X，容器 %s，sig_type=%d'
+             % (rep['gfh'], rep['container'], rep['sig_type']), 'ok'),
+            ('内容哈希', '一致' if rep['hash_ok'] else '不一致',
+             '存储 %s…，计算 %s…' % (rep['content_hash'].hex()[:16],
+                                    rep['computed_hash'].hex()[:16]),
+             'ok' if rep['hash_ok'] else 'bad'),
+            ('Block1（根证书）', '签名有效' if rep['sig1_ok'] else '签名无效',
+             '根公钥指纹 %s%s' % (rep['root_mod_fp'],
+                                 '，MTK 测试密钥' if rep['root_is_test'] else ''),
+             'ok' if rep['sig1_ok'] else 'bad'),
+            ('Block2（镜像签名）', '签名有效' if rep['sig2_ok'] else '签名无效',
+             '镜像公钥指纹 %s%s' % (rep['img_mod_fp'],
+                                  '，MTK 测试密钥' if rep['img_is_test'] else ''),
+             'ok' if rep['sig2_ok'] else 'bad'),
+            ('AND_ROMINFO_v', '存在' if rep['rominfo_present'] else '已清零/不存在',
+             ('偏移 0x%X' % rep['rominfo_offset']) if rep['rominfo_present']
+             else '可用上方按钮清零', 'ok' if rep['rominfo_present'] else 'warn'),
+        ]
+        for obj, st, note, tag in rows:
+            self._sign_row(obj, st, note, tag)
+        lines = ['镜像格式：MTK Preloader（%s）' % rep['container'],
+                 'GFH 偏移：0x%X    内容起始：0x%X    签名区：0x%X'
+                 % (rep['gfh'], rep['content_start'], rep['sig_region_start']),
+                 'file_len=0x%X    content_offset=0x%X    sig_len=0x%X'
+                 % (rep['file_len'], rep['content_offset'], rep['sig_len']),
+                 '',
+                 '内容哈希（SHA256）：',
+                 '  存储 %s' % rep['content_hash'].hex(),
+                 '  计算 %s' % rep['computed_hash'].hex(),
+                 '  %s' % ('一致' if rep['hash_ok'] else '不一致 —— 镜像被改过，需要重签'),
+                 '',
+                 'Block1：根公钥指纹 %s（%s）'
+                 % (rep['root_mod_fp'], 'MTK 测试密钥' if rep['root_is_test'] else '设备自有密钥'),
+                 'Block2：镜像公钥指纹 %s（%s）'
+                 % (rep['img_mod_fp'], 'MTK 测试密钥' if rep['img_is_test'] else '设备自有密钥'),
+                 'Block1 签名：%s    Block2 签名：%s'
+                 % ('有效' if rep['sig1_ok'] else '无效',
+                    '有效' if rep['sig2_ok'] else '无效'),
+                 '',
+                 '重签只更新 Block2 的内容哈希与签名，Block1（根密钥绑定）保持原样；',
+                 '清零 AND_ROMINFO_v 后必须重签，否则内容哈希对不上。']
+        self.set_text(self.sign_text, '\n'.join(lines))
+        self.sign_summary.set('%s preloader：哈希%s，Block1 %s，Block2 %s，AND_ROMINFO_v %s'
+                              % (rep['container'],
+                                 '一致' if rep['hash_ok'] else '不一致',
+                                 '有效' if rep['sig1_ok'] else '无效',
+                                 '有效' if rep['sig2_ok'] else '无效',
+                                 '存在' if rep['rominfo_present'] else '已清零'))
+
+    def resign_current(self, force=False):
+        if self.studio.data is None:
+            messagebox.showinfo(APP_TITLE, '请先打开镜像', parent=self.root)
+            return
+        data = bytes(self.studio.data)
+        keys = self._sign_keys()
+        kind = self.studio.kind
+        if kind == 'preloader':
+            r = mtk_sign.analyze_preloader(data, keys)
+            if not r.get('ok'):
+                messagebox.showerror(APP_TITLE,
+                                     '这个 preloader 没有可识别的 GFH / SLA 签名结构，无法重签。',
+                                     parent=self.root)
+                return
+            tip = '将更新内容哈希并重签 Block2（根证书 Block1 不动）。'
+        else:
+            tip = ('将重签所有分区的 cert2（包括 hash 未变化的）。'
+                   if force else '只重签 hash 已变化的分区，未改动的保留原签名。')
+        if not messagebox.askyesno(APP_TITLE, tip + '\n\n使用密钥目录：\n%s\n\n继续？'
+                                   % (self.keys_dir or mtk_sign.KEYS_DIR), parent=self.root):
+            return
+        self.set_status('正在重签…')
+        self.root.update_idletasks()
+        try:
+            if kind == 'preloader':
+                new, logs, changed = mtk_sign.resign_preloader(data, keys)
+            else:
+                new, logs, changed = mtk_sign.resign_lk(data, keys, force=force)
+        except Exception as e:
+            messagebox.showerror(APP_TITLE, '重签失败：%s' % e, parent=self.root)
+            self.set_status('重签失败')
+            return
+        if not changed and not force:
+            messagebox.showinfo(APP_TITLE, '所有分区的 hash 都正确，无需重签。\n\n'
+                                           + '\n'.join(logs), parent=self.root)
+            self.set_status('无需重签')
+            return
+        self.studio.replace_all(new, 'resign')
+        self.sync_memory_to_workspace()
+        self.refresh_all()
+        self.refresh_sign()
+        self.log(self.sign_text, '[重签结果]')
+        for line in logs:
+            self.log(self.sign_text, '  ' + line)
+        self.set_status('重签完成：%s' % (logs[0] if logs else '已写入'))
+        messagebox.showinfo(APP_TITLE, '\n'.join(logs), parent=self.root)
+
+    def zero_rominfo(self):
+        if self.studio.data is None:
+            messagebox.showinfo(APP_TITLE, '请先打开镜像', parent=self.root)
+            return
+        new, off = mtk_sign.zero_rominfo(bytes(self.studio.data))
+        if off is None:
+            messagebox.showinfo(APP_TITLE,
+                                '没找到 AND_ROMINFO_v，当前镜像可能已清零或不是 UFS_BOOT 格式。',
+                                parent=self.root)
+            return
+        if not messagebox.askyesno(
+                APP_TITLE,
+                '将把偏移 0x%X 起的 16 字节 AND_ROMINFO_v 魔数清零，\n'
+                '让 DA 回退到宽松模式。\n\n清零后必须重签 preloader，是否继续？' % off,
+                parent=self.root):
+            return
+        self.studio.patch([{'offset': off, 'hex': '00' * 16}], label='zero-rominfo')
+        self.sync_memory_to_workspace()
+        self.refresh_all()
+        self.refresh_sign()
+        if messagebox.askyesno(APP_TITLE, '已清零 AND_ROMINFO_v。\n\n现在立即重签 preloader？',
+                               parent=self.root):
+            self.resign_current(False)
+        else:
+            self.set_status('已清零 AND_ROMINFO_v（未重签，刷机会校验失败）')
+
+    def pick_keys(self):
+        d = filedialog.askdirectory(
+            title='选择密钥目录（含 img_prvk.pem / img_pubk.pem）', parent=self.root)
+        if not d:
+            return
+        keys = mtk_sign.load_keys(d)
+        if not keys.get('img'):
+            messagebox.showerror(APP_TITLE, '该目录没有可用的 img_prvk.pem（RSA 私钥）。',
+                                 parent=self.root)
+            return
+        self.keys_dir = d
+        self.refresh_sign()
+        self.set_status('已切换签名密钥目录：%s' % d)
 
     # ---------- 反汇编 ----------
     def _tab_disasm(self):
@@ -1528,6 +2031,8 @@ class App:
             self.refresh_boot()
         elif tab == 8:
             self.refresh_efuse()
+        elif tab == 9:
+            self.refresh_sign()
         loaded = self.studio.data is not None
         base = '%s v%s' % (APP_TITLE, APP_VER)
         self.root.title('%s —— %s' % (base, self.studio.name) if loaded else base)
@@ -1546,6 +2051,8 @@ class App:
             self.refresh_boot()
         elif tab == 8:
             self.refresh_efuse()
+        elif tab == 9:
+            self.refresh_sign()
 
     def refresh_sections(self):
         self.sec_tree.delete(*self.sec_tree.get_children())
@@ -1625,7 +2132,7 @@ class App:
         put('原始 MD5：%s' % m['orig_md5'])
         put('已改动字节：%d' % m['changed'])
         put('')
-        put('镜像格式：MTK Preloader（MMM 容器）', 'title')
+        put('镜像格式：MTK Preloader（%s）' % (p.get('container') or 'MMM'), 'title')
         put('  头部：magic=%r  头长度=0x%X  名字=%s  版本=0x%X'
             % (p.get('magic'), p.get('hdr_size', 0), p.get('name', ''), p.get('version', 0)))
         put('  平台名：%s' % (p.get('platform') or '（未找到 AND_ROMINFO_v）'))
@@ -1734,6 +2241,8 @@ class App:
             except Exception as e:
                 messagebox.showerror(APP_TITLE, '保存失败：\n%s' % e, parent=win)
                 return
+            self.lib_cache.clear()
+            self.lib_scan_key = None
             self.refresh_lib()
             self.set_status('补丁库已保存：%s（%d 条）' % (path, len(items)))
             win.destroy()
@@ -1796,13 +2305,14 @@ class App:
         except Exception as e:
             messagebox.showerror(APP_TITLE, '保存失败：\n%s' % e, parent=self.root)
             return
+        self.lib_cache.clear()
+        self.lib_scan_key = None
         self.refresh_lib()
         self.set_status('已导入 %d 条补丁，补丁库共 %d 条' % (added, len(out)))
 
-    def _detect_library(self):
-        data = bytes(self.studio.data) if self.studio.data is not None else b''
+    def _detect_library(self, data, sigs):
         out = []
-        for item in self._load_signatures():
+        for item in sigs:
             try:
                 sig = server.parse_sig(item['sig'])
             except Exception:
@@ -1826,7 +2336,7 @@ class App:
 
     def _on_cat_filter(self, cat):
         self.lib_cat = cat
-        self.refresh_lib()
+        self._render_lib()
 
     def _sync_cat_buttons(self):
         for cat, btn in self.cat_btns.items():
@@ -1835,8 +2345,56 @@ class App:
             except Exception:
                 pass
 
+    def _lib_cache_key(self):
+        """缓存键 = 文档 + 当前内容哈希；内容变了才需要重新扫描。"""
+        if self.studio.data is None:
+            return None
+        return (id(self.studio), hashlib.md5(bytes(self.studio.data)).hexdigest())
+
     def refresh_lib(self):
-        self.lib = self._detect_library()
+        """有缓存直接渲染；没有则后台扫描，避免每次点页签都卡一下。"""
+        if self.studio.data is None:
+            self.lib = []
+            self.lib_scan_key = None
+            self._render_lib()
+            return
+        key = self._lib_cache_key()
+        if key in self.lib_cache:
+            self.lib = self.lib_cache[key]
+            self.lib_scan_key = None
+            self._render_lib()
+            return
+        if self.lib_scan_key == key:
+            return
+        self.lib_scan_key = key
+        self.lib = []
+        data = bytes(self.studio.data)
+        sigs = self._load_signatures()
+        self.lib_tree.delete(*self.lib_tree.get_children())
+        self.lib_desc.configure(text='正在检测特征码…')
+        self.set_text(self.lib_log, '正在后台扫描 %d 条特征码（镜像 %s），完成后自动刷新…'
+                      % (len(sigs), hsize(len(data))))
+
+        def work():
+            try:
+                lib = self._detect_library(data, sigs)
+            except Exception:
+                lib = []
+            self._ui_queue.put(lambda: self._finish_lib(key, lib))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_lib(self, key, lib):
+        self.lib_scan_key = None
+        if key != self._lib_cache_key():
+            return
+        self.lib_cache[key] = lib
+        while len(self.lib_cache) > 6:
+            self.lib_cache.pop(next(iter(self.lib_cache)))
+        self.lib = lib
+        self._render_lib()
+
+    def _render_lib(self):
         kind = getattr(self.studio, 'kind', 'lk')
         if self.lib_cat not in self.CAT_NAMES:
             self.lib_cat = 'preloader' if kind == 'preloader' else 'all'
@@ -1851,6 +2409,10 @@ class App:
             self.lib_tree.insert('', 'end', iid=it['id'], tags=(tag,),
                                  values=(it['id'], self.CAT_NAMES.get(it['category'], it['category']),
                                          it['name'], it['count'], it['risk']))
+        if not self.lib:
+            self.set_text(self.lib_log, '正在后台检测特征码…' if self.lib_scan_key
+                          else '未载入镜像，或补丁库为空。')
+            return
         hit_n = sum(1 for i in self.lib if i['count'])
         self.set_text(self.lib_log,
                       '补丁库共 %d 条，当前分类（%s）显示 %d 条，当前镜像命中 %d 条。\n'

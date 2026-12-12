@@ -325,6 +325,27 @@ def parse_preloader(data):
     add_sec('代码区', code_start, 0, data_start - code_start)
     add_sec('字符串/数据区', data_start, 0, n - data_start)
 
+    findings = _preloader_findings(data)
+
+    return {
+        'magic': data[:4].decode('latin1'),
+        'container': 'MMM',
+        'hdr_size': hdr_size,
+        'name': name,
+        'version': version,
+        'platform': platform,
+        'secctrl': secctrl,
+        'secro_hash': secro_hash,
+        'entry': entry,
+        'code_start': code_start,
+        'data_start': data_start,
+        'file_size': n,
+        'sections': sections,
+        'findings': findings,
+    }
+
+
+def _preloader_findings(data):
     findings = []
     seen = set()
     for kw, level, note in PRELOADER_KEYWORDS:
@@ -343,12 +364,48 @@ def parse_preloader(data):
                              'level': level, 'note': note})
             got += 1
     findings.sort(key=lambda f: f['offset'])
+    return findings
 
+
+def parse_preloader_container(data):
+    """UFS_BOOT / EMMC_BOOT 包装的 preloader（GFH 由 BRLYT 指路，不是 MMM 裸格式）。"""
+    n = len(data)
+    if data[:8] == b'UFS_BOOT':
+        ctype = 'UFS_BOOT'
+    elif data[:9] == b'EMMC_BOOT':
+        ctype = 'EMMC_BOOT'
+    else:
+        return None
+    brlyt = data.find(b'BRLYT')
+    if brlyt < 0 or brlyt + 0x10 > n:
+        return None
+    gfh = struct.unpack_from('<I', data, brlyt + 0x0c)[0]
+    if gfh + 0x38 > n or struct.unpack_from('<I', data, gfh)[0] not in (0x004D4D4D, 0x014D4D4D):
+        return None
+
+    rominfo = data.find(b'AND_ROMINFO_v')
+    platform = _cstr(data, rominfo + 0x14, 16) if rominfo >= 0 else ''
+    secctrl_off = data.find(b'AND_SECCTRL_v')
+    secctrl = list(struct.unpack_from('<IIII', data, secctrl_off + 0x10)) \
+        if secctrl_off >= 0 and secctrl_off + 0x20 <= n else []
+    secro = data.find(b'AND_SECRO_v')
+    secro_hash = _cstr(data, secro + 0x14, 16) if secro >= 0 else ''
+    stub = data.find(PRELOADER_STUB)
+    entry = struct.unpack_from('<I', data, stub + 8)[0] \
+        if stub >= 0 and stub + 12 <= n else None
+    code_start = _preloader_code_start(data) or gfh
+    data_start = _preloader_data_start(data, code_start)
+
+    sections = [{
+        'index': 0, 'name': '%s 容器' % ctype, 'offset': 0, 'header_size': 0,
+        'payload_off': 0, 'size': n, 'span': n, 'md5': md5(data), 'sub_size': None,
+    }]
     return {
-        'magic': data[:4].decode('latin1'),
-        'hdr_size': hdr_size,
-        'name': name,
-        'version': version,
+        'magic': ctype,
+        'container': ctype,
+        'hdr_size': gfh,
+        'name': ctype,
+        'version': 0,
         'platform': platform,
         'secctrl': secctrl,
         'secro_hash': secro_hash,
@@ -357,7 +414,7 @@ def parse_preloader(data):
         'data_start': data_start,
         'file_size': n,
         'sections': sections,
-        'findings': findings,
+        'findings': _preloader_findings(data),
     }
 
 
@@ -467,6 +524,8 @@ class Studio:
     def load(self, data, name):
         with self.lock:
             pre = parse_preloader(data)
+            if pre is None:
+                pre = parse_preloader_container(data)
             if pre is None:
                 secs, trailer, layout = auto_parse(data)     # 解析失败时不改动现有状态
             self.data = bytearray(data)
@@ -615,6 +674,19 @@ class Studio:
             self.data = bytearray(built + self.trailer)
             self._parse_after_edit()
             self.undo.append({'op': 'whole', 'data': snapshot, 'label': 'repack'})
+            return self.meta()
+
+    def replace_all(self, data, label='replace-all'):
+        """整镜像替换（保持大小不变的操作，如重签名），可撤销。"""
+        with self.lock:
+            if self.data is None:
+                raise RuntimeError('未载入镜像')
+            snapshot = bytes(self.data)
+            self.data = bytearray(data)
+            self._parse_after_edit()
+            self.undo.append({'op': 'whole', 'data': snapshot, 'label': label})
+            if len(self.undo) > 200:
+                self.undo.pop(0)
             return self.meta()
 
     def reload(self):
@@ -1053,12 +1125,21 @@ def analyze_efuse(data):
 def preloader_flash_check(data, orig=None):
     """preloader 刷写前自检：结构完整性 + 改动量 + 已知限制。"""
     out = []
-    ok = data[:4] == b'MMM\x01'
-    out.append(('ok' if ok else 'err', 'MMM 头：%s' % ('正常' if ok else '异常（不是标准 preloader）')))
-    if ok:
+    kind = 'MMM' if data[:4] == b'MMM\x01' else (
+        'UFS_BOOT' if data[:8] == b'UFS_BOOT' else
+        ('EMMC_BOOT' if data[:9] == b'EMMC_BOOT' else ''))
+    ok = bool(kind)
+    out.append(('ok' if ok else 'err', '容器：%s' % (kind or '异常（不是标准 preloader）')))
+    if data[:4] == b'MMM\x01':
         hdr = struct.unpack_from('<I', data, 4)[0]
         out.append(('ok' if 0x20 <= hdr <= 0x1000 else 'warn',
                     '头长度：0x%X %s' % (hdr, '' if 0x20 <= hdr <= 0x1000 else '（异常）')))
+    elif ok:
+        brlyt = data.find(b'BRLYT')
+        gfh = struct.unpack_from('<I', data, brlyt + 0x0c)[0] \
+            if brlyt >= 0 and brlyt + 0x10 <= len(data) else 0
+        out.append(('ok' if brlyt >= 0 and gfh else 'warn',
+                    'BRLYT / GFH：%s' % ('GFH 偏移 0x%X' % gfh if gfh else '未找到')))
     for magic, name in ((b'AND_ROMINFO_v', 'ROM_INFO'), (b'AND_SECCTRL_v', 'SECCTRL'),
                         (b'AND_SECRO_v', 'SECRO')):
         off = data.find(magic)

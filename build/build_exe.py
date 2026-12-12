@@ -193,8 +193,8 @@ def write_rc(path, ico):
         f.write('''#include <windows.h>
 IDI_ICON1 ICON "%s"
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 1,0,1,0
+ PRODUCTVERSION 1,0,1,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -207,11 +207,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "LKTools"
             VALUE "FileDescription", "LKTools - MTK LK Bootloader Image Toolkit"
-            VALUE "FileVersion", "1.0.0"
+            VALUE "FileVersion", "1.0.1"
             VALUE "InternalName", "LKTools"
             VALUE "OriginalFilename", "LKTools.exe"
             VALUE "ProductName", "LKTools"
-            VALUE "ProductVersion", "1.0.0"
+            VALUE "ProductVersion", "1.0.1"
         END
     END
     BLOCK "VarFileInfo"
@@ -358,8 +358,9 @@ def build_payload():
     else:
         print('  ! 未找到 capstone wheel，EXE 将不含反汇编功能')
 
-    for item in ('server.py', 'lktools_app.py', 'signatures.json'):
+    for item in ('server.py', 'mtk_sign.py', 'lktools_app.py', 'signatures.json'):
         shutil.copy2(os.path.join(ROOT, item), os.path.join(appdir, item))
+    shutil.copytree(os.path.join(ROOT, 'keys'), os.path.join(appdir, 'keys'))
     shutil.copytree(os.path.join(ROOT, 'static'), os.path.join(appdir, 'static'))
 
     out = os.path.join(BUILD, 'payload.zip')
@@ -442,8 +443,8 @@ def main():
 
 
 def make_packages(exe, digest):
-    """生成 win64 发布包与源码包（文件名与 GitHub Release 一致）。"""
-    ver = '1.0.0'
+    """生成 win64 发布包（Release 只发布这一个，不含源码包）。"""
+    ver = '1.0.1'
     readme = os.path.join(DIST, '使用说明.txt')
     win = os.path.join(DIST, 'LKTools-%s-win64.zip' % ver)
     with zipfile.ZipFile(win, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -451,25 +452,9 @@ def make_packages(exe, digest):
         if os.path.isfile(readme):
             z.write(readme, '使用说明.txt')
         z.write(os.path.join(ROOT, 'signatures.json'), 'signatures.json')
-    src = os.path.join(DIST, 'LKTools-%s-source.zip' % ver)
-    with zipfile.ZipFile(src, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for item in ('server.py', 'lktools_app.py', 'signatures.json'):
-            z.write(os.path.join(ROOT, item), 'LKTools/' + item)
-        for base, dirs, files in os.walk(os.path.join(ROOT, 'static')):
-            dirs[:] = [d for d in dirs if d != '__pycache__']
-            for fn in sorted(files):
-                full = os.path.join(base, fn)
-                z.write(full, 'LKTools/' + os.path.relpath(full, ROOT).replace(os.sep, '/'))
-        for item in ('launcher.c', 'inflate.c', 'inflate.h', 'build_exe.py', 'test_inflate.c'):
-            z.write(os.path.join(BUILD, item), 'LKTools/build/' + item)
-        for item in ('README.md', 'CHANGELOG.md', 'LICENSE'):
-            p = os.path.join(ROOT, item)
-            if os.path.isfile(p):
-                z.write(p, 'LKTools/' + item)
-        if os.path.isfile(readme):
-            z.write(readme, 'LKTools/使用说明.txt')
-    print('  %s  %.1f MB' % (os.path.basename(win), os.path.getsize(win) / 1048576))
-    print('  %s  %.1f MB' % (os.path.basename(src), os.path.getsize(src) / 1048576))
+    print('  %s  %.1f MB (SHA256 %s)'
+          % (os.path.basename(win), os.path.getsize(win) / 1048576,
+             hashlib.sha256(open(win, 'rb').read()).hexdigest()))
 
 
 
