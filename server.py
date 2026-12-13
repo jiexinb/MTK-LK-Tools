@@ -15,7 +15,6 @@ LKTools —— MTK LK 镜像解包 / 魔改核心（同时提供可选本地 Web
 启动：python3 server.py [--port 8765] [--open] [--load 镜像]
 """
 
-import argparse
 import hashlib
 import io
 import json
@@ -38,11 +37,31 @@ except Exception:                                   # 精简运行时可能缺�
 
     parse_qs = quote = unquote = urlparse = _no_http
 
-try:
-    from capstone import CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_LITTLE_ENDIAN, CS_MODE_THUMB, Cs
-    HAVE_CAPSTONE = True
-except Exception:
-    HAVE_CAPSTONE = False
+_CS = {}
+
+
+def _capstone():
+    """按需加载 capstone：只有反汇编才用到，避免启动时加载 ~1 MB 的 DLL。"""
+    if 'mod' not in _CS:
+        try:
+            from capstone import (CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_LITTLE_ENDIAN,
+                                  CS_MODE_THUMB, Cs)
+            _CS.update(mod=True, arch=CS_ARCH_ARM, arm=CS_MODE_ARM,
+                       le=CS_MODE_LITTLE_ENDIAN, thumb=CS_MODE_THUMB, cls=Cs)
+        except Exception:
+            _CS['mod'] = False
+    return _CS
+
+
+def have_capstone():
+    """是否可用 capstone（只查模块位置，不实际加载 DLL）。"""
+    if 'mod' in _CS:
+        return bool(_CS['mod'])
+    try:
+        import importlib.util
+        return importlib.util.find_spec('capstone') is not None
+    except Exception:
+        return False
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(ROOT, 'static')
@@ -485,9 +504,10 @@ def guess_func(data, off, back=0x800):
 
 
 def disasm(data, off, count=200, mode='thumb'):
-    if not HAVE_CAPSTONE:
+    cs = _capstone()
+    if not cs['mod']:
         raise RuntimeError('未安装 capstone：pip install capstone')
-    md = Cs(CS_ARCH_ARM, CS_MODE_LITTLE_ENDIAN | (CS_MODE_THUMB if mode == 'thumb' else CS_MODE_ARM))
+    md = cs['cls'](cs['arch'], cs['le'] | (cs['thumb'] if mode == 'thumb' else cs['arm']))
     if mode == 'thumb' and off % 2:
         off -= 1
     code = data[off:off + count * 4 + 16]
@@ -519,10 +539,12 @@ class Studio:
         self.layout = {}
         self.trailer = b''
         self.undo = []
+        self._meta_cache = None
 
     # ---- 载入 ----
     def load(self, data, name):
         with self.lock:
+            self._meta_cache = None
             pre = parse_preloader(data)
             if pre is None:
                 pre = parse_preloader_container(data)
@@ -562,9 +584,22 @@ class Studio:
             self.sections = secs
             self.trailer = trailer
             self.layout = layout
+            self._meta_cache = None
             return self.meta()
 
+    def _trim_undo(self, max_mb=64, max_n=40):
+        """限制撤销栈内存：整镜像快照很大，超出预算就丢弃最早的一步。"""
+        def size(t):
+            if t.get('op') == 'whole':
+                return len(t.get('data') or b'')
+            return sum(len(x[1]) for x in t.get('items', ()))
+        total = sum(size(t) for t in self.undo)
+        while self.undo and (total > max_mb * 1048576 or len(self.undo) > max_n):
+            total -= size(self.undo.pop(0))
+
     def _parse_after_edit(self):
+        self._meta_cache = None
+        self._trim_undo()
         if self.kind == 'preloader':
             return          # preloader 只更新 md5，段表保持不变
         try:
@@ -575,8 +610,10 @@ class Studio:
 
     def meta(self):
         with self.lock:
+            if self._meta_cache is not None:
+                return self._meta_cache
             if self.data is None:
-                return {'loaded': False, 'kind': self.kind, 'have_capstone': HAVE_CAPSTONE}
+                return {'loaded': False, 'kind': self.kind, 'have_capstone': have_capstone()}
             if self.data == self.orig:
                 changed = 0
             else:
@@ -594,11 +631,12 @@ class Studio:
                 'layout': self.layout,
                 'trailer': len(self.trailer),
                 'undo': len(self.undo),
-                'have_capstone': HAVE_CAPSTONE,
+                'have_capstone': have_capstone(),
                 'base_va': self.layout.get('base_va', BASE_VA),
             }
             if self.kind == 'preloader':
                 m['preloader'] = self.preloader
+            self._meta_cache = m
             return m
 
     # ---- 修改 ----
@@ -1016,6 +1054,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global HTTPD
+    import argparse
     ap = argparse.ArgumentParser(description='LKTools 解包/魔改工作台')
     ap.add_argument('--port', type=int, default=8765, help='端口，0 表示自动选择空闲端口')
     ap.add_argument('--host', default='127.0.0.1')
@@ -1032,7 +1071,7 @@ def main():
     port = HTTPD.server_address[1]
     url = 'http://%s:%d/' % (args.host, port)
     print('LKTools 已启动: %s  (Ctrl+C 退出)' % url)
-    print('capstone 反汇编: %s' % ('可用' if HAVE_CAPSTONE else '未安装 (pip install capstone)'))
+    print('capstone 反汇编: %s' % ('可用' if have_capstone() else '未安装 (pip install capstone)'))
     if args.open:
         import webbrowser
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
@@ -1119,6 +1158,42 @@ def analyze_efuse(data):
         'has_sbc': any(i['present'] for i in items if i['name'] == 'SBC 安全启动开关'),
         'has_efuse_blow': any(i['present'] for i in items if i['name'] == 'eFuse 熔断失败处理'),
         'has_secctrl': any(i['present'] for i in items if i['name'] == 'Preloader 安全控制表'),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# OEM 解锁能力分析
+# --------------------------------------------------------------------------- #
+OEM_MARKERS = [
+    (b'fastboot oem unlock', 'fastboot oem unlock', 'high', 'LK 自带 OEM 解锁命令'),
+    (b'fastboot flashing unlock', 'fastboot flashing unlock', 'high', '官方标准解锁命令'),
+    (b'fastboot oem lock', 'fastboot oem lock', 'info', '重新上锁命令'),
+    (b'unlock_ability', 'unlock_ability 许可检查', 'high',
+     '解锁许可位，实际值存在 oeminfo 分区，不在 lk.img 里'),
+    (b'Unlock bootloader', '解锁确认菜单', 'mid', '音量键选择 + 电源键确认的解锁菜单'),
+    (b'Device is unlocked', '已解锁状态提示', 'info', '解锁状态字符串（fastboot 回显）'),
+    (b'orange state', 'Orange State 警告', 'mid', '解锁后开机的橙色警告屏（属正常现象）'),
+    (b'seccfg', 'seccfg 分区处理', 'high', '锁状态存储分区，解锁后由它记录状态'),
+    (b'lock_state', 'lock_state 读取', 'high', 'bootloader 锁状态读取入口'),
+]
+
+
+def analyze_oem_unlock(data):
+    """检查 LK 里与 OEM / fastboot 解锁相关的能力点。"""
+    items = []
+    for pat, name, level, note in OEM_MARKERS:
+        off = data.find(pat)
+        items.append({'name': name, 'note': note, 'level': level,
+                      'pattern': pat.decode('latin1'), 'offset': off,
+                      'present': off >= 0})
+    has = {it['pattern']: it['present'] for it in items}
+    return {
+        'items': items,
+        'has_oem_unlock': has.get('fastboot oem unlock', False),
+        'has_flashing_unlock': has.get('fastboot flashing unlock', False),
+        'has_unlock_ability': has.get('unlock_ability', False),
+        'has_menu': has.get('Unlock bootloader', False),
+        'has_seccfg': has.get('seccfg', False),
     }
 
 

@@ -5,7 +5,7 @@
 解包结果全部落在磁盘上的可见工作区（`.bin` / `.txt` / `.hdr` / `manifest.json`），用任何编辑器都能改，
 改完一键从工作区读盘重新打包，并与原始镜像逐字节对比。
 
-- 最新版本：**1.0.1**
+- 最新版本：**1.1.0**
 - 下载：[Releases](https://github.com/jiexinb/MTK-LK-Tools/releases)
 - 更新日志：[CHANGELOG.md](CHANGELOG.md)
 - 详细说明：[使用说明.txt](使用说明.txt)
@@ -48,8 +48,9 @@
 - **搜索 / 替换**：字符串、十六进制、通配符。
 - **反汇编**：Thumb / ARM（capstone），支持从字符串回溯 `ldr/add pc` 引用与函数序言。
 - **引导模式**：扫描按键组合与 Boot Mode 菜单能力，识别 `fastboot flashing unlock`、`oem unlock`、`unlock_ability`。
-- **熔丝 / 安全位**：SBC、eFuse、DFD、USB2JTAG、seccfg、`AND_SECCTRL_v` 等定位，双击跳转；**支持直接改写**（偏移 + 新字节，写入后可撤销）。
+- **熔丝 / 安全位**：SBC、eFuse、DFD、USB2JTAG、seccfg、`AND_SECCTRL_v` 等定位，双击跳转；**支持直接改写**（偏移 + 新字节，写入后可撤销），右上角还有 **一键修改开关**：开 = 清零 `AND_SECCTRL_v` 四个安全标志，关 = 恢复原始值。
 - **Preloader 刷写自检**：检查 MMM 头、ROM_INFO / SECCTRL / SECRO、改动量、`sbc_en` 分支。
+- **OEM 解锁**：独立页签检查 `fastboot oem unlock` / `flashing unlock`、`unlock_ability`、解锁确认菜单、`seccfg` / `lock_state` 能力，给出标准解锁流程与"命令存在但被拒"的原因；「一键应用解锁补丁」直接写入补丁库 FastBoot 分类的命中项（不写 oeminfo / seccfg，也不刷机）。
 
 ### 桌面体验
 - **多文档**：顶栏下拉切换多个镜像，互不干扰；适合批量制作。
@@ -57,7 +58,16 @@
 - **会话恢复**：退出时保留工作区，下次启动自动恢复打开的镜像（`session.json`）。
 - **关闭即清理**：关闭单个工程直接删除其工作区目录；退出程序时询问是否清空全部工作区。
 - **检查更新**：顶栏按钮查询 GitHub 最新 Release，自动尝试官方 API、kkgithub、gh-proxy 镜像；新版本会给出官方与加速下载链接。
-- **原生 Tkinter 界面**：深色主题，不启动浏览器、不起 HTTP 服务。
+- **设置**：顶栏「设置」可切换 **界面语言（简体中文 / English）**、**界面风格 + 配色**、**界面缩放（90% / 100% / 110% / 125%，即 DPI 调整）**、启动是否恢复上次工程；配置存程序旁 `settings.json`。语言只影响界面固定文案（按钮 / 标签 / 页签 / 表头 / 下拉值 / 状态栏 / 提示框 / 补丁库说明），分析报告保持中文原文。
+- **界面风格与配色分开设置**：
+  - **界面风格**：**经典**（1.0.2 外观：矩形页签紧贴内容、小圆角矩形按钮、字号 10、行高 25）或 **Material 3 Expressive（MD3E）**（控件级重构：自绘药丸按钮、胶囊页签条，更大行高 / 内边距）。
+  - **配色**：**跟随系统** / **浅色** / **深色**。三档即可，「跟随系统」读取 Windows 应用主题，深 / 浅色变化后自动切换。
+  - 首次启动默认「**MD3E + 跟随系统**」（浅色基底为 Google 蓝）；两者任意组合，旧版 `theme` 配置（dark / light / md3e / md3e-dark）首次启动自动迁移为「风格 + 配色」。
+- **界面缩放 / DPI**：90% / 100% / 110% / 125% 四档，字号、按钮高度、表格行高、页签高度、内边距与列宽整体等比缩放，默认窗口尺寸随缩放放大并自动限制在屏幕内。
+- **触屏操作**：Windows 自动检测触屏设备（可用 `LKTOOLS_TOUCH=1/0` 覆盖），列表 / 日志 / 十六进制等区域支持按住拖动滚屏，点按判定不会因手指轻微滑动误触；**界面尺寸与鼠标模式完全一致**，不做任何放大。
+- **进度条**：状态栏在解析 / 解包、补丁库扫描、搜索、字符串扫描、OEM 解锁补丁扫描、签名检查与重签、工作区打包、导出镜像时显示进度，能给出「解包 3/6 段」这类确定进度，操作结束自动隐藏（快操作不闪烁）。
+- **原生 Tkinter 界面**：Material 3 风格色板，不启动浏览器、不起 HTTP 服务。
+- **后台任务**：字符串扫描、搜索、补丁库检测、工作区解包都在后台线程执行；概览 / 元数据带缓存，大镜像也不再卡界面。
 
 ---
 
@@ -68,7 +78,7 @@
 双击 `LKTools.exe`；或把 `lk.img` / `preloader.bin` 拖到 exe / 窗口里。
 拖拽没反应时：不要用「以管理员身份运行」（Windows UIPI 会拦截拖拽），改为拖到 exe 图标上，或点「打开镜像」多选。
 
-首次启动会把运行时自解压到 `%LOCALAPPDATA%\LKTools\`（约 30 MB，1 秒内），之后直接复用，不再解压。
+首次启动会把运行时自解压到 `%LOCALAPPDATA%\LKTools\`（约 25 MB，1 秒内），之后直接复用，不再解压。
 
 ### 2. 解包到工作区
 
@@ -91,7 +101,7 @@ repacked.img        重新打包结果
 
 ### 4. 重新打包并导出
 
-点「从工作区重新打包」，再用「差异对比」核对只改了预期位置，最后导出 `repacked.img`。
+点「从工作区重新打包」，再用「差异对比」核对只改了预期位置，最后点顶栏「**打包镜像并导出**」输出 `repacked.img`。
 
 ### 5. 修签名（可选）
 
@@ -115,13 +125,14 @@ repacked.img        重新打包结果
 
 | 项目 | 数值 |
 | --- | --- |
-| 单文件 EXE | **10.9 MB** |
-| 首次自解压 | 约 0.6 秒 / 1025 个文件 / 34 MB |
+| 单文件 EXE | **8.6 MB** |
+| 首次自解压 | 约 0.4 秒 / 413 个文件 / 25 MB |
 | 缓存后启动 | 直接复用 `%LOCALAPPDATA%\LKTools\v<size>\`，零解压 |
 
 优化手段：payload 改 deflate 压缩 + 自写 raw DEFLATE 解压器（启动器内置，无外部 DLL）；
-裁掉 `python.cat`、`python.exe`、`_socket`、`_bz2`、`_lzma` 等无用组件；
-`python311.zip` 裁掉 asyncio / email / http / unittest / lib2to3 等全部用不到的包。
+裁掉 `python.cat`、`python.exe`、`_socket`、`_bz2`、`_lzma`、`libcrypto` / `_hashlib`（hashlib 回退到 Python 内建 SHA/MD5 实现）、Tcl `tzdata` 等无用组件；
+`python311.zip` 裁掉 asyncio / email / http / unittest / lib2to3 / decimal 等全部用不到的包；
+构建结束时用 AST 静态校验程序、tkinter、capstone 引用的模块是否都还在 payload 里，缺一个就构建失败。
 
 ---
 
@@ -137,7 +148,7 @@ python3 build/build_exe.py --no-download
 产物在 `dist/`：
 
 - `LKTools.exe` —— 单文件程序（启动器 + `payload.zip` + 24 字节尾部）
-- `LKTools-1.0.1-win64.zip` —— 发布包（exe + 使用说明 + 补丁库）
+- `LKTools-1.1.0-win64.zip` —— 发布包（exe + 使用说明 + 补丁库）
 
 > Release 只上传 win64 包，不再附带源码包；源码直接在仓库里查看。
 

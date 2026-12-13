@@ -86,6 +86,56 @@ static void ensure_dir(const wchar_t *path) {
     CreateDirectoryW(tmp, NULL);
 }
 
+/* 递归删除目录（文件被占用时忽略失败，交给系统回收） */
+static void remove_tree(const wchar_t *path) {
+    wchar_t pat[32768];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    _snwprintf(pat, 32767, L"%ls\\*", path);
+    pat[32767] = 0;
+    h = FindFirstFileW(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            wchar_t sub[32768];
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+                continue;
+            _snwprintf(sub, 32767, L"%ls\\%ls", path, fd.cFileName);
+            sub[32767] = 0;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                remove_tree(sub);
+            } else {
+                SetFileAttributesW(sub, FILE_ATTRIBUTE_NORMAL);
+                DeleteFileW(sub);
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(path);
+}
+
+/* 清理旧版本解压目录：<LOCALAPPDATA>\LKTools\v*（保留当前版本） */
+static void purge_old_cache(const wchar_t *base, const wchar_t *keep) {
+    wchar_t pat[32768];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    _snwprintf(pat, 32767, L"%ls\\v*", base);
+    pat[32767] = 0;
+    h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    do {
+        wchar_t sub[32768];
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            continue;
+        if (!wcscmp(fd.cFileName, keep))
+            continue;
+        _snwprintf(sub, 32767, L"%ls\\%ls", base, fd.cFileName);
+        sub[32767] = 0;
+        remove_tree(sub);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
 /* 解压 zip（store / deflate）；payload 由 build_exe.py 生成 */
 static int extract_zip(const unsigned char *z, size_t n, const wchar_t *dest) {
     size_t i;
@@ -270,6 +320,14 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShow)
     }
     _snwprintf(cachedir, 32767, L"%ls\\LKTools\\v%I64x", dir, (unsigned __int64)size64);
     cachedir[32767] = 0;
+    {
+        /* 清掉旧版本残留的解压目录，避免每次更新多占 ~25 MB */
+        wchar_t base[32768];
+        const wchar_t *keep = wcsrchr(cachedir, L'\\');
+        _snwprintf(base, 32767, L"%ls\\LKTools", dir);
+        base[32767] = 0;
+        purge_old_cache(base, keep ? keep + 1 : L"");
+    }
     wcscpy(dir, cachedir);
 
     _snwprintf(marker, 32767, L"%ls\\app\\%ls", dir, APP_SCRIPT);
