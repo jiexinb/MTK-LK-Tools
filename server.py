@@ -550,8 +550,10 @@ class Studio:
                 pre = parse_preloader_container(data)
             if pre is None:
                 secs, trailer, layout = auto_parse(data)     # 解析失败时不改动现有状态
-            self.data = bytearray(data)
-            self.orig = bytes(data)
+            # 写时复制：未修改前 data 与 orig 共用同一份原始镜像，
+            # 首次 patch / undo 才复制出可变副本，省一份整镜像常驻内存。
+            self.orig = data if type(data) is bytes else bytes(data)
+            self.data = self.orig
             self.name = name or 'image.img'
             self.undo = []
             if pre is not None:
@@ -640,10 +642,16 @@ class Studio:
             return m
 
     # ---- 修改 ----
+    def _mutable(self):
+        """写时复制：真正要改字节前才把只读原始镜像复制成可变副本。"""
+        if type(self.data) is not bytearray:
+            self.data = bytearray(self.data)
+
     def patch(self, ops, label='patch', grow=False):
         with self.lock:
             if self.data is None:
                 raise RuntimeError('未载入镜像')
+            self._mutable()
             changed = []
             olds = []
             size_before = len(self.data)
@@ -675,6 +683,7 @@ class Studio:
                 return {'undone': False}
             task = self.undo.pop()
             if task['op'] == 'bytes':
+                self._mutable()
                 for off, old, _new in reversed(task['items']):
                     if off + len(old) <= len(self.data):
                         self.data[off:off + len(old)] = old
